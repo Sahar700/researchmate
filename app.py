@@ -1,7 +1,6 @@
 """
 ResearchMate - AI Literature Review Agent + PDF RAG Chat
 Stack: Streamlit, Groq (open-source LLMs), FAISS (vector DB), FastEmbed (open-source embeddings)
-
 """
 
 import io
@@ -39,17 +38,17 @@ html, body, [class*="css"] { font-family: 'Poppins', sans-serif; }
   background: linear-gradient(120deg,#7c3aed,#ec4899,#f59e0b,#06b6d4);
   background-size: 300% 300%;
   animation: gradientShift 10s ease infinite, fadeUp .8s ease both;
-  border-radius: 22px; padding: 2rem 2.2rem; color: #fff; margin-bottom: 1.2rem;
+  border-radius: 22px; padding: clamp(1.1rem, 4vw, 2.2rem); color: #fff; margin-bottom: 1.2rem;
   box-shadow: 0 12px 32px rgba(124,58,237,.35);
 }
-.hero h1 { margin:0; font-size:2.5rem; font-weight:700; color:#fff; letter-spacing:-.5px; }
-.hero p { margin:.5rem 0 0; font-size:1.05rem; opacity:.95; }
+.hero h1 { margin:0; font-size: clamp(1.6rem, 6vw, 2.5rem); font-weight:700; color:#fff; letter-spacing:-.5px; line-height:1.15; }
+.hero p { margin:.5rem 0 0; font-size: clamp(.9rem, 2.8vw, 1.05rem); opacity:.95; }
 .hero .logo { display:inline-block; animation: floaty 3s ease-in-out infinite; }
 .chips { margin-top:1rem; display:flex; flex-wrap:wrap; gap:.5rem; }
 .chips span {
   background: rgba(255,255,255,.2); backdrop-filter: blur(6px);
   border: 1px solid rgba(255,255,255,.35); border-radius: 999px;
-  padding: .25rem .8rem; font-size:.8rem; font-weight:500;
+  padding: .25rem .8rem; font-size: clamp(.68rem, 2.4vw, .8rem); font-weight:500;
 }
 
 .pill { display:inline-block; padding:.35rem .8rem; border-radius:999px; font-size:.8rem;
@@ -69,8 +68,8 @@ html, body, [class*="css"] { font-family: 'Poppins', sans-serif; }
 }
 .stButton > button:disabled { filter: grayscale(.7) opacity(.6); }
 
-.stTabs [data-baseweb="tab-list"] { gap: 8px; flex-wrap: wrap; }
-.stTabs [data-baseweb="tab"] { border-radius: 12px 12px 0 0; padding: 10px 18px; font-weight: 600; transition: background .25s; }
+.stTabs [data-baseweb="tab-list"] { gap: 6px; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: thin; }
+.stTabs [data-baseweb="tab"] { border-radius: 12px 12px 0 0; padding: 10px 18px; font-weight: 600; white-space: nowrap; transition: background .25s; }
 .stTabs [data-baseweb="tab"]:hover { background: rgba(124,58,237,.12); }
 .stTabs [aria-selected="true"] { background: linear-gradient(90deg,rgba(124,58,237,.22),rgba(236,72,153,.22)); }
 
@@ -81,12 +80,36 @@ html, body, [class*="css"] { font-family: 'Poppins', sans-serif; }
 [data-testid="stFileUploader"] section:hover { background: rgba(236,72,153,.08); border-color: #7c3aed; }
 [data-testid="stSidebar"] { background: linear-gradient(180deg,rgba(124,58,237,.14),rgba(6,182,212,.10)); }
 
+/* ---- Responsive foundations (all screen sizes) ---- */
+html, body, [data-testid="stAppViewContainer"], [data-testid="stMain"] { overflow-x: hidden; max-width: 100vw; }
+.block-container { max-width: 1400px !important; margin: 0 auto; }
+img, video, canvas { max-width: 100%; height: auto; }
+.stMarkdown, .stMarkdown p, [data-testid="stExpander"], [data-testid="stChatMessage"] {
+  overflow-wrap: anywhere; word-break: break-word;
+}
+.mobile-hint {
+  display: none; margin: 0 0 1rem; padding: .6rem .9rem; border-radius: 12px; font-size: .85rem;
+  background: rgba(124,58,237,.14); border: 1px solid rgba(124,58,237,.35);
+}
+
+/* ---- Tablets and phones ---- */
+@media (max-width: 992px) {
+  .block-container { padding-left: 1.2rem !important; padding-right: 1.2rem !important; }
+}
 @media (max-width: 768px) {
-  .hero { padding: 1.3rem 1.2rem; border-radius: 16px; }
-  .hero h1 { font-size: 1.7rem; }
-  .hero p { font-size: .95rem; }
-  .block-container { padding: 1rem .8rem !important; }
-  .stTabs [data-baseweb="tab"] { padding: 8px 10px; font-size: .85rem; }
+  .block-container { padding: 3.2rem .9rem 2rem !important; }
+  .hero { border-radius: 16px; margin-bottom: .9rem; }
+  .hero .chips { gap: .4rem; }
+  .mobile-hint { display: block; }
+  .stButton > button, .stDownloadButton > button, .stLinkButton > a { width: 100%; }
+  .stTabs [data-baseweb="tab"] { padding: 8px 12px; font-size: .85rem; }
+  [data-testid="stChatMessage"] { padding: .6rem .5rem; }
+  [data-testid="stFileUploader"] section { padding: .8rem; }
+}
+@media (max-width: 480px) {
+  .block-container { padding: 3rem .6rem 1.5rem !important; }
+  .chips span { padding: .2rem .6rem; }
+  .stTabs [data-baseweb="tab"] { padding: 7px 9px; font-size: .8rem; }
 }
 </style>
 """
@@ -379,6 +402,7 @@ st.markdown(
         <span>✅ Citation checker</span><span>📄 PDF RAG chat</span><span>⚡ Powered by Groq</span>
       </div>
     </div>
+    <div class="mobile-hint">📱 Tap the <b>&raquo;</b> arrow at the top-left to open Settings (API key &amp; model).</div>
     """,
     unsafe_allow_html=True,
 )
