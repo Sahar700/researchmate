@@ -1,6 +1,7 @@
 """
 ResearchMate - AI Literature Review Agent + PDF RAG Chat
 Stack: Streamlit, Groq (open-source LLMs), FAISS (vector DB), FastEmbed (open-source embeddings)
+
 """
 
 import io
