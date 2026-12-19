@@ -21,6 +21,76 @@ st.set_page_config(page_title="ResearchMate", page_icon="📚", layout="wide")
 
 EMBED_MODEL = "BAAI/bge-small-en-v1.5"  # open-source embedding model
 
+# ----------------------------------------------------------------------------
+# Styling: vibrant gradients, animations, responsive layout
+# ----------------------------------------------------------------------------
+CSS = """
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&display=swap');
+html, body, [class*="css"] { font-family: 'Poppins', sans-serif; }
+
+@keyframes gradientShift { 0%{background-position:0% 50%} 50%{background-position:100% 50%} 100%{background-position:0% 50%} }
+@keyframes fadeUp { from{opacity:0; transform:translateY(18px)} to{opacity:1; transform:translateY(0)} }
+@keyframes floaty { 0%,100%{transform:translateY(0)} 50%{transform:translateY(-8px)} }
+@keyframes pulseGlow { 0%{box-shadow:0 0 0 0 rgba(236,72,153,.55)} 70%{box-shadow:0 0 0 10px rgba(236,72,153,0)} 100%{box-shadow:0 0 0 0 rgba(236,72,153,0)} }
+
+.hero {
+  background: linear-gradient(120deg,#7c3aed,#ec4899,#f59e0b,#06b6d4);
+  background-size: 300% 300%;
+  animation: gradientShift 10s ease infinite, fadeUp .8s ease both;
+  border-radius: 22px; padding: 2rem 2.2rem; color: #fff; margin-bottom: 1.2rem;
+  box-shadow: 0 12px 32px rgba(124,58,237,.35);
+}
+.hero h1 { margin:0; font-size:2.5rem; font-weight:700; color:#fff; letter-spacing:-.5px; }
+.hero p { margin:.5rem 0 0; font-size:1.05rem; opacity:.95; }
+.hero .logo { display:inline-block; animation: floaty 3s ease-in-out infinite; }
+.chips { margin-top:1rem; display:flex; flex-wrap:wrap; gap:.5rem; }
+.chips span {
+  background: rgba(255,255,255,.2); backdrop-filter: blur(6px);
+  border: 1px solid rgba(255,255,255,.35); border-radius: 999px;
+  padding: .25rem .8rem; font-size:.8rem; font-weight:500;
+}
+
+.pill { display:inline-block; padding:.35rem .8rem; border-radius:999px; font-size:.8rem;
+        font-weight:600; color:#fff; margin-bottom:.6rem; }
+.pill.own { background:linear-gradient(90deg,#10b981,#06b6d4); }
+.pill.builtin { background:linear-gradient(90deg,#7c3aed,#ec4899); animation: pulseGlow 2.4s infinite; }
+.pill.none { background:linear-gradient(90deg,#ef4444,#f59e0b); }
+
+.stButton > button, .stDownloadButton > button, .stLinkButton > a {
+  border-radius: 12px !important; border: none !important; color: #fff !important; font-weight: 600 !important;
+  background: linear-gradient(90deg,#7c3aed,#ec4899) !important;
+  transition: transform .2s ease, box-shadow .2s ease, filter .2s ease;
+}
+.stButton > button:hover, .stDownloadButton > button:hover, .stLinkButton > a:hover {
+  transform: translateY(-2px) scale(1.02); filter: brightness(1.08);
+  box-shadow: 0 8px 20px rgba(236,72,153,.4);
+}
+.stButton > button:disabled { filter: grayscale(.7) opacity(.6); }
+
+.stTabs [data-baseweb="tab-list"] { gap: 8px; flex-wrap: wrap; }
+.stTabs [data-baseweb="tab"] { border-radius: 12px 12px 0 0; padding: 10px 18px; font-weight: 600; transition: background .25s; }
+.stTabs [data-baseweb="tab"]:hover { background: rgba(124,58,237,.12); }
+.stTabs [aria-selected="true"] { background: linear-gradient(90deg,rgba(124,58,237,.22),rgba(236,72,153,.22)); }
+
+[data-testid="stExpander"] { border-radius: 14px; border: 1px solid rgba(124,58,237,.35); animation: fadeUp .5s ease both; }
+[data-testid="stChatMessage"] { border-radius: 16px; animation: fadeUp .4s ease both; }
+[data-testid="stAlert"] { border-radius: 14px; animation: fadeUp .4s ease both; }
+[data-testid="stFileUploader"] section { border: 2px dashed #ec4899; border-radius: 16px; transition: background .25s, border-color .25s; }
+[data-testid="stFileUploader"] section:hover { background: rgba(236,72,153,.08); border-color: #7c3aed; }
+[data-testid="stSidebar"] { background: linear-gradient(180deg,rgba(124,58,237,.14),rgba(6,182,212,.10)); }
+
+@media (max-width: 768px) {
+  .hero { padding: 1.3rem 1.2rem; border-radius: 16px; }
+  .hero h1 { font-size: 1.7rem; }
+  .hero p { font-size: .95rem; }
+  .block-container { padding: 1rem .8rem !important; }
+  .stTabs [data-baseweb="tab"] { padding: 8px 10px; font-size: .85rem; }
+}
+</style>
+"""
+st.markdown(CSS, unsafe_allow_html=True)
+
 
 # ----------------------------------------------------------------------------
 # Sidebar settings
@@ -34,8 +104,17 @@ def default_key():
 
 with st.sidebar:
     st.header("⚙️ Settings")
-    api_key = st.text_input("Groq API key", value=default_key(), type="password",
-                            help="Get a free key at console.groq.com")
+    user_key = st.text_input(
+        "Your Groq API key (optional)", type="password",
+        help="Leave empty to use the app's built-in key. If it stops working or hits its "
+             "limit, paste your own free key from console.groq.com")
+    api_key = user_key.strip() or default_key()
+    if user_key.strip():
+        st.markdown('<span class="pill own">🟢 Using your own key</span>', unsafe_allow_html=True)
+    elif api_key:
+        st.markdown('<span class="pill builtin">🟣 Using built-in key</span>', unsafe_allow_html=True)
+    else:
+        st.markdown('<span class="pill none">🔴 No API key found</span>', unsafe_allow_html=True)
     model = st.text_input("Model name", value="llama-3.3-70b-versatile",
                           help="Any open-source model on Groq, e.g. llama-3.1-8b-instant. "
                                "See console.groq.com/docs/models")
@@ -63,6 +142,18 @@ def llm(system, user, json_mode=False, history=None):
         model=model.strip(), messages=messages, temperature=temperature, **kwargs
     )
     return resp.choices[0].message.content
+
+
+def show_error(e):
+    """Show the error plus a hint that tells the user to enter their own key if needed."""
+    st.error(f"Something went wrong: {e}")
+    low = str(e).lower()
+    if any(x in low for x in ("401", "403", "invalid api key", "authentication", "api key")):
+        st.warning("🔑 The API key was rejected. Paste your own free Groq key in the sidebar "
+                   "(get one at console.groq.com).")
+    elif any(x in low for x in ("429", "rate limit", "quota")):
+        st.warning("⏳ Rate limit reached. Wait a minute, lower 'Papers per source', switch to "
+                   "llama-3.1-8b-instant, or enter your own Groq key in the sidebar.")
 
 
 def safe_json(text):
@@ -277,11 +368,22 @@ def rag_answer(store, question, history):
 # ----------------------------------------------------------------------------
 # UI
 # ----------------------------------------------------------------------------
-st.title("📚 ResearchMate")
-st.caption("Weeks of reading, summarized in an hour, with real citations.")
+st.markdown(
+    """
+    <div class="hero">
+      <h1><span class="logo">📚</span> ResearchMate</h1>
+      <p>Weeks of reading, summarized in an hour, with real citations.</p>
+      <div class="chips">
+        <span>🔎 Paper search agent</span><span>🧠 Theme &amp; gap finder</span>
+        <span>✅ Citation checker</span><span>📄 PDF RAG chat</span><span>⚡ Powered by Groq</span>
+      </div>
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
 
 if not api_key:
-    st.info("👈 Enter your Groq API key in the sidebar to begin.")
+    st.info("👈 No built-in API key found. Enter your Groq API key in the sidebar to begin.")
 
 tab_review, tab_rag = st.tabs(["🔎 Literature Review Agent", "📄 Chat with your PDFs"])
 
@@ -308,9 +410,7 @@ with tab_review:
             st.session_state["lit"] = dict(papers=papers, data=data, gaps=gaps,
                                            review=review, check=check)
         except Exception as e:
-            st.error(f"Something went wrong: {e}")
-            st.caption("If this is a rate-limit error, reduce 'Papers per source' or try "
-                       "a smaller model like llama-3.1-8b-instant.")
+            show_error(e)
 
     if "lit" in st.session_state:
         s = st.session_state["lit"]
@@ -377,6 +477,6 @@ with tab_rag:
                     st.session_state["chat"] += [{"role": "user", "content": question},
                                                  {"role": "assistant", "content": answer}]
                 except Exception as e:
-                    st.error(f"Error: {e}")
+                    show_error(e)
     else:
         st.caption("Upload PDFs and click **Process PDFs** to start chatting.")
