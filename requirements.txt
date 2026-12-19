@@ -1,0 +1,8 @@
+streamlit>=1.40
+groq>=0.13
+faiss-cpu
+fastembed
+pypdf
+requests
+feedparser
+numpy

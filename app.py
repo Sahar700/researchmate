@@ -1,0 +1,382 @@
+"""
+ResearchMate - AI Literature Review Agent + PDF RAG Chat
+Stack: Streamlit, Groq (open-source LLMs), FAISS (vector DB), FastEmbed (open-source embeddings)
+"""
+
+import io
+import json
+import re
+from urllib.parse import quote
+
+import faiss
+import feedparser
+import numpy as np
+import requests
+import streamlit as st
+from fastembed import TextEmbedding
+from groq import Groq
+from pypdf import PdfReader
+
+st.set_page_config(page_title="ResearchMate", page_icon="📚", layout="wide")
+
+EMBED_MODEL = "BAAI/bge-small-en-v1.5"  # open-source embedding model
+
+
+# ----------------------------------------------------------------------------
+# Sidebar settings
+# ----------------------------------------------------------------------------
+def default_key():
+    try:
+        return st.secrets.get("GROQ_API_KEY", "")
+    except Exception:
+        return ""
+
+
+with st.sidebar:
+    st.header("⚙️ Settings")
+    api_key = st.text_input("Groq API key", value=default_key(), type="password",
+                            help="Get a free key at console.groq.com")
+    model = st.text_input("Model name", value="llama-3.3-70b-versatile",
+                          help="Any open-source model on Groq, e.g. llama-3.1-8b-instant. "
+                               "See console.groq.com/docs/models")
+    temperature = st.slider("Temperature", 0.0, 1.0, 0.2, 0.05)
+    st.divider()
+    st.subheader("Literature search")
+    per_source = st.slider("Papers per source", 3, 15, 6,
+                           help="Keep low on Groq's free tier to avoid rate limits.")
+    st.subheader("PDF RAG")
+    chunk_size = st.slider("Chunk size (words)", 100, 500, 250, 25)
+    chunk_overlap = st.slider("Chunk overlap (words)", 0, 100, 40, 10)
+    top_k = st.slider("Chunks retrieved (top-k)", 1, 10, 4)
+
+
+# ----------------------------------------------------------------------------
+# LLM helpers (Groq)
+# ----------------------------------------------------------------------------
+def llm(system, user, json_mode=False, history=None):
+    client = Groq(api_key=api_key)
+    messages = [{"role": "system", "content": system}]
+    messages += history or []
+    messages.append({"role": "user", "content": user})
+    kwargs = {"response_format": {"type": "json_object"}} if json_mode else {}
+    resp = client.chat.completions.create(
+        model=model.strip(), messages=messages, temperature=temperature, **kwargs
+    )
+    return resp.choices[0].message.content
+
+
+def safe_json(text):
+    try:
+        return json.loads(text)
+    except Exception:
+        m = re.search(r"\{.*\}", text, re.S)
+        if m:
+            try:
+                return json.loads(m.group(0))
+            except Exception:
+                pass
+    return {"summaries": {}, "themes": []}
+
+
+# ----------------------------------------------------------------------------
+# Paper search (Semantic Scholar + arXiv)
+# ----------------------------------------------------------------------------
+def search_semantic_scholar(q, limit):
+    r = requests.get(
+        "https://api.semanticscholar.org/graph/v1/paper/search",
+        params={"query": q, "limit": limit,
+                "fields": "title,abstract,year,authors,venue,externalIds,url"},
+        timeout=25,
+    )
+    r.raise_for_status()
+    out = []
+    for p in r.json().get("data", []):
+        if not p.get("abstract"):
+            continue
+        out.append({
+            "title": p["title"], "abstract": p["abstract"], "year": p.get("year") or "n.d.",
+            "authors": [a["name"] for a in p.get("authors", [])],
+            "venue": p.get("venue") or "Semantic Scholar",
+            "doi": (p.get("externalIds") or {}).get("DOI"),
+            "url": p.get("url"), "source": "Semantic Scholar",
+        })
+    return out
+
+
+def search_arxiv(q, limit):
+    feed = feedparser.parse(
+        f"http://export.arxiv.org/api/query?search_query=all:{quote(q)}&max_results={limit}"
+    )
+    return [{
+        "title": " ".join(e.title.split()), "abstract": " ".join(e.summary.split()),
+        "year": int(e.published[:4]), "authors": [a.name for a in e.authors],
+        "venue": "arXiv", "doi": None, "url": e.link, "source": "arXiv",
+    } for e in feed.entries]
+
+
+def norm(t):
+    return re.sub(r"[^a-z0-9]", "", t.lower())
+
+
+@st.cache_data(show_spinner=False, ttl=3600)
+def get_papers(q, limit):
+    papers, seen = [], set()
+    for fn in (search_semantic_scholar, search_arxiv):
+        try:
+            for p in fn(q, limit):
+                if norm(p["title"]) not in seen:
+                    seen.add(norm(p["title"]))
+                    papers.append(p)
+        except Exception as e:
+            st.warning(f"{fn.__name__} failed: {e}")
+    return papers
+
+
+# ----------------------------------------------------------------------------
+# Literature review pipeline
+# ----------------------------------------------------------------------------
+def numbered(papers):
+    return "\n\n".join(
+        f"[{i}] {p['title']} ({p['year']}) by {', '.join(p['authors'][:3])}\n{p['abstract'][:700]}"
+        for i, p in enumerate(papers, 1)
+    )
+
+
+def summarize_and_theme(topic, papers):
+    system = (
+        "You are a research assistant. Use ONLY the provided papers. Return valid JSON: "
+        '{"summaries": {"1": "two-sentence summary", ...}, '
+        '"themes": [{"name": "...", "paper_ids": [1,2], "description": "..."}]}'
+    )
+    return safe_json(llm(system, f"Topic: {topic}\n\nPapers:\n{numbered(papers)}", json_mode=True))
+
+
+def find_gaps(topic, papers, themes):
+    system = (
+        "Identify 4-5 research gaps: under-studied areas, conflicting results, weak methods, "
+        "missing populations. Reference papers as [n]. Use ONLY the provided papers."
+    )
+    return llm(system, f"Topic: {topic}\nThemes: {json.dumps(themes)}\n\nPapers:\n{numbered(papers)}")
+
+
+def draft_review(topic, papers, themes, gaps):
+    system = (
+        "Write an academic literature review (introduction, one section per theme, research gaps, "
+        "conclusion). STRICT RULES: cite ONLY with bracket numbers like [3] or [2,5] matching the "
+        "provided list. Never invent papers, authors, or statistics not in the list. "
+        "Do not write a reference list."
+    )
+    return llm(system, f"Topic: {topic}\nThemes: {json.dumps(themes)}\nGaps:\n{gaps}\n\nPapers:\n{numbered(papers)}")
+
+
+# ----------------------------------------------------------------------------
+# Citation checker + exports
+# ----------------------------------------------------------------------------
+def check_citations(text, papers):
+    cited = {int(n) for grp in re.findall(r"\[([\d,\s]+)\]", text)
+             for n in grp.split(",") if n.strip().isdigit()}
+    valid = set(range(1, len(papers) + 1))
+    return {"fake": sorted(cited - valid), "verified": sorted(cited & valid),
+            "unused": sorted(valid - cited)}
+
+
+def strip_fake(text, fake):
+    for n in fake:
+        text = re.sub(rf"\[{n}\]", "[citation removed]", text)
+    return text
+
+
+def to_bibtex(papers):
+    entries = []
+    for i, p in enumerate(papers, 1):
+        last = re.sub(r"[^a-z]", "", p["authors"][0].split()[-1].lower()) if p["authors"] else "anon"
+        entries.append(
+            f"@article{{{last}{p['year']}_{i},\n  title={{{p['title']}}},\n"
+            f"  author={{{' and '.join(p['authors'])}}},\n  year={{{p['year']}}},\n"
+            f"  journal={{{p['venue']}}},\n  doi={{{p.get('doi') or ''}}}\n}}"
+        )
+    return "\n\n".join(entries)
+
+
+def apa_name(n):
+    parts = n.split()
+    if len(parts) < 2:
+        return n
+    return f"{parts[-1]}, {'. '.join(x[0] for x in parts[:-1])}."
+
+
+def to_apa(papers):
+    lines = []
+    for p in sorted(papers, key=lambda x: (x["authors"] or ["zzz"])[0].split()[-1]):
+        au = ", ".join(apa_name(a) for a in p["authors"][:6]) or "Anonymous"
+        link = f"https://doi.org/{p['doi']}" if p.get("doi") else p["url"]
+        lines.append(f"{au} ({p['year']}). {p['title']}. {p['venue']}. {link}")
+    return "\n\n".join(lines)
+
+
+# ----------------------------------------------------------------------------
+# PDF RAG (FAISS + FastEmbed)
+# ----------------------------------------------------------------------------
+@st.cache_resource(show_spinner="Loading embedding model (first run only)...")
+def get_embedder():
+    return TextEmbedding(EMBED_MODEL)
+
+
+def embed(texts):
+    vecs = np.array(list(get_embedder().embed(texts)), dtype="float32")
+    faiss.normalize_L2(vecs)
+    return vecs
+
+
+def chunk_text(text, size, overlap):
+    words = text.split()
+    step = max(size - overlap, 1)
+    chunks = []
+    for i in range(0, len(words), step):
+        c = " ".join(words[i:i + size])
+        if c:
+            chunks.append(c)
+        if i + size >= len(words):
+            break
+    return chunks
+
+
+def build_store(files, size, overlap):
+    chunks, meta = [], []
+    for f in files:
+        reader = PdfReader(io.BytesIO(f.getvalue()))
+        for pno, page in enumerate(reader.pages, 1):
+            for c in chunk_text(page.extract_text() or "", size, overlap):
+                chunks.append(c)
+                meta.append({"file": f.name, "page": pno})
+    if not chunks:
+        return None
+    vecs = embed(chunks)
+    index = faiss.IndexFlatIP(vecs.shape[1])
+    index.add(vecs)
+    return {"index": index, "chunks": chunks, "meta": meta}
+
+
+def retrieve(store, question, k):
+    scores, ids = store["index"].search(embed([question]), min(k, len(store["chunks"])))
+    return [(store["chunks"][i], store["meta"][i], float(s))
+            for s, i in zip(scores[0], ids[0]) if i >= 0]
+
+
+def rag_answer(store, question, history):
+    hits = retrieve(store, question, top_k)
+    context = "\n\n".join(f"[{m['file']} p.{m['page']}]\n{c}" for c, m, _ in hits)
+    system = (
+        "Answer the question using ONLY the context below. Cite sources as [file p.X]. "
+        "If the answer is not in the context, say you could not find it in the documents.\n\n"
+        f"CONTEXT:\n{context}"
+    )
+    return llm(system, question, history=history[-6:]), hits
+
+
+# ----------------------------------------------------------------------------
+# UI
+# ----------------------------------------------------------------------------
+st.title("📚 ResearchMate")
+st.caption("Weeks of reading, summarized in an hour, with real citations.")
+
+if not api_key:
+    st.info("👈 Enter your Groq API key in the sidebar to begin.")
+
+tab_review, tab_rag = st.tabs(["🔎 Literature Review Agent", "📄 Chat with your PDFs"])
+
+# ---------------- Tab 1: Literature review ----------------
+with tab_review:
+    topic = st.text_input("Research topic", placeholder="e.g. LLM agents for healthcare diagnosis")
+    if st.button("Run literature review", type="primary", disabled=not (api_key and topic)):
+        try:
+            with st.status("Working...", expanded=True) as status:
+                st.write("🔎 Searching Semantic Scholar and arXiv...")
+                papers = get_papers(topic, per_source)
+                if not papers:
+                    st.error("No papers found. Try a broader topic.")
+                    st.stop()
+                st.write(f"Found {len(papers)} papers. 🧠 Summarizing and grouping by theme...")
+                data = summarize_and_theme(topic, papers)
+                st.write("🕳️ Finding research gaps...")
+                gaps = find_gaps(topic, papers, data.get("themes", []))
+                st.write("✍️ Drafting literature review...")
+                review = draft_review(topic, papers, data.get("themes", []), gaps)
+                check = check_citations(review, papers)
+                review = strip_fake(review, check["fake"])
+                status.update(label="Done!", state="complete")
+            st.session_state["lit"] = dict(papers=papers, data=data, gaps=gaps,
+                                           review=review, check=check)
+        except Exception as e:
+            st.error(f"Something went wrong: {e}")
+            st.caption("If this is a rate-limit error, reduce 'Papers per source' or try "
+                       "a smaller model like llama-3.1-8b-instant.")
+
+    if "lit" in st.session_state:
+        s = st.session_state["lit"]
+        t1, t2, t3, t4, t5 = st.tabs(["Papers", "Themes", "Research Gaps", "Review", "Export"])
+        with t1:
+            for i, p in enumerate(s["papers"], 1):
+                with st.expander(f"[{i}] {p['title']} ({p['year']})"):
+                    st.write(s["data"].get("summaries", {}).get(str(i), p["abstract"][:400] + "..."))
+                    st.caption(f"{', '.join(p['authors'][:4])} · {p['source']}")
+                    st.link_button("Open paper", p["url"])
+        with t2:
+            for th in s["data"].get("themes", []):
+                st.subheader(th.get("name", "Theme"))
+                st.write(th.get("description", ""))
+                st.write("Papers:", th.get("paper_ids", []))
+        with t3:
+            st.markdown(s["gaps"])
+        with t4:
+            c = s["check"]
+            st.success(f"✅ {len(c['verified'])} citations verified against retrieved papers")
+            if c["fake"]:
+                st.warning(f"🚫 Removed {len(c['fake'])} fabricated citations: {c['fake']}")
+            else:
+                st.caption("No fabricated citations detected.")
+            st.markdown(s["review"])
+        with t5:
+            st.download_button("⬇️ BibTeX", to_bibtex(s["papers"]), "references.bib")
+            st.download_button("⬇️ APA references", to_apa(s["papers"]), "references.txt")
+            st.download_button("⬇️ Review (Markdown)", s["review"], "review.md")
+
+# ---------------- Tab 2: PDF RAG ----------------
+with tab_rag:
+    files = st.file_uploader("Upload one or more PDFs", type="pdf", accept_multiple_files=True)
+    if st.button("Process PDFs", disabled=not files):
+        with st.spinner("Extracting text, chunking, embedding, building FAISS index..."):
+            store = build_store(files, chunk_size, chunk_overlap)
+        if store is None:
+            st.error("No extractable text found (scanned PDFs need OCR).")
+        else:
+            st.session_state["store"] = store
+            st.session_state["chat"] = []
+            st.success(f"Indexed {len(store['chunks'])} chunks from {len(files)} file(s).")
+
+    if "store" in st.session_state:
+        for msg in st.session_state["chat"]:
+            with st.chat_message(msg["role"]):
+                st.markdown(msg["content"])
+        question = st.chat_input("Ask a question about your PDFs")
+        if question:
+            if not api_key:
+                st.warning("Add your Groq API key in the sidebar first.")
+            else:
+                with st.chat_message("user"):
+                    st.markdown(question)
+                try:
+                    answer, hits = rag_answer(st.session_state["store"], question,
+                                              st.session_state["chat"])
+                    with st.chat_message("assistant"):
+                        st.markdown(answer)
+                        with st.expander("Sources used"):
+                            for c, m, score in hits:
+                                st.caption(f"{m['file']} · page {m['page']} · score {score:.2f}")
+                                st.write(c[:400] + "...")
+                    st.session_state["chat"] += [{"role": "user", "content": question},
+                                                 {"role": "assistant", "content": answer}]
+                except Exception as e:
+                    st.error(f"Error: {e}")
+    else:
+        st.caption("Upload PDFs and click **Process PDFs** to start chatting.")
