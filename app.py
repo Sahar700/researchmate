@@ -12,6 +12,7 @@ from urllib.parse import quote
 import faiss
 import feedparser
 import numpy as np
+import pandas as pd
 import requests
 import streamlit as st
 from fastembed import TextEmbedding
@@ -81,6 +82,25 @@ html, body, [class*="css"] { font-family: 'Poppins', sans-serif; }
 [data-testid="stFileUploader"] section:hover { background: rgba(236,72,153,.08); border-color: #7c3aed; }
 [data-testid="stSidebar"] { background: linear-gradient(180deg,rgba(124,58,237,.14),rgba(6,182,212,.10)); }
 
+/* ---- Informative components ---- */
+.steps { display:grid; grid-template-columns: repeat(3, 1fr); gap: 1rem; margin: .5rem 0 1.2rem; }
+.step { border-radius:16px; padding:1rem 1.1rem; border:1px solid rgba(124,58,237,.35);
+        background: linear-gradient(145deg, rgba(124,58,237,.10), rgba(236,72,153,.08));
+        animation: fadeUp .6s ease both; transition: transform .25s, box-shadow .25s; }
+.step:hover { transform: translateY(-4px); box-shadow: 0 10px 24px rgba(124,58,237,.25); }
+.step .num { display:inline-flex; width:2rem; height:2rem; align-items:center; justify-content:center;
+             border-radius:50%; font-weight:700; color:#fff; margin-bottom:.4rem;
+             background: linear-gradient(135deg,#7c3aed,#ec4899); }
+.step h4 { margin:.1rem 0 .3rem; font-size:1rem; }
+.step p { margin:0; font-size:.88rem; opacity:.85; }
+[data-testid="stMetric"] { border-radius:16px; padding:.8rem 1rem; border:1px solid rgba(124,58,237,.35);
+        background: linear-gradient(145deg, rgba(124,58,237,.12), rgba(6,182,212,.08)); animation: fadeUp .5s ease both; }
+[data-testid="stMetricValue"] { font-weight:700; }
+.badge { display:inline-block; padding:.1rem .6rem; border-radius:999px; font-size:.72rem;
+         font-weight:600; color:#fff; margin-right:.3rem; }
+.badge.ss { background:#7c3aed; } .badge.ax { background:#ec4899; } .badge.yr { background:#06b6d4; }
+.footer { text-align:center; opacity:.65; font-size:.8rem; margin:2rem 0 .5rem; }
+
 /* ---- Responsive foundations (all screen sizes) ---- */
 html, body, [data-testid="stAppViewContainer"], [data-testid="stMain"] { overflow-x: hidden; max-width: 100vw; }
 .block-container { max-width: 1400px !important; margin: 0 auto; }
@@ -102,6 +122,7 @@ img, video, canvas { max-width: 100%; height: auto; }
   .hero { border-radius: 16px; margin-bottom: .9rem; }
   .hero .chips { gap: .4rem; }
   .mobile-hint { display: block; }
+  .steps { grid-template-columns: 1fr; }
   .stButton > button, .stDownloadButton > button, .stLinkButton > a { width: 100%; }
   .stTabs [data-baseweb="tab"] { padding: 8px 12px; font-size: .85rem; }
   [data-testid="stChatMessage"] { padding: .6rem .5rem; }
@@ -152,6 +173,11 @@ with st.sidebar:
     chunk_size = st.slider("Chunk size (words)", 100, 500, 250, 25)
     chunk_overlap = st.slider("Chunk overlap (words)", 0, 100, 40, 10)
     top_k = st.slider("Chunks retrieved (top-k)", 1, 10, 4)
+    st.divider()
+    if st.button("🧹 Clear all results", use_container_width=True):
+        st.session_state.clear()
+        st.rerun()
+    st.caption("Tip: openai/gpt-oss-20b is faster and uses fewer tokens than the 120b model.")
 
 
 # ----------------------------------------------------------------------------
@@ -386,9 +412,10 @@ def chunk_text(text, size, overlap):
 
 
 def build_store(files, size, overlap):
-    chunks, meta = [], []
+    chunks, meta, n_pages = [], [], 0
     for f in files:
         reader = PdfReader(io.BytesIO(f.getvalue()))
+        n_pages += len(reader.pages)
         for pno, page in enumerate(reader.pages, 1):
             for c in chunk_text(page.extract_text() or "", size, overlap):
                 chunks.append(c)
@@ -398,7 +425,8 @@ def build_store(files, size, overlap):
     vecs = embed(chunks)
     index = faiss.IndexFlatIP(vecs.shape[1])
     index.add(vecs)
-    return {"index": index, "chunks": chunks, "meta": meta}
+    return {"index": index, "chunks": chunks, "meta": meta,
+            "pages": n_pages, "files": len(files)}
 
 
 def retrieve(store, question, k):
@@ -439,12 +467,37 @@ st.markdown(
 if not api_key:
     st.info("👈 No built-in API key found. Enter your Groq API key in the sidebar to begin.")
 
+STEPS_HTML = """
+<div class="steps">
+  <div class="step"><div class="num">1</div><h4>Enter a topic</h4>
+    <p>Type any research area. Specific topics return better papers.</p></div>
+  <div class="step"><div class="num">2</div><h4>The agent does the reading</h4>
+    <p>It searches Semantic Scholar and arXiv, summarizes each paper and groups them by theme.</p></div>
+  <div class="step"><div class="num">3</div><h4>Get a verified review</h4>
+    <p>Receive research gaps and a cited draft. Every citation is checked against real papers.</p></div>
+</div>
+"""
+EXAMPLES = ["LLM agents in healthcare", "Deepfake detection methods", "Federated learning privacy"]
+QUICK_QUESTIONS = ["Summarize this document", "What are the key findings?", "List the main conclusions"]
+
+
+def set_topic(t):
+    st.session_state["topic"] = t
+
+
 tab_review, tab_rag = st.tabs(["🔎 Literature Review Agent", "📄 Chat with your PDFs"])
 
 # ---------------- Tab 1: Literature review ----------------
 with tab_review:
-    topic = st.text_input("Research topic", placeholder="e.g. LLM agents for healthcare diagnosis")
-    if st.button("Run literature review", type="primary", disabled=not (api_key and topic)):
+    if "lit" not in st.session_state:
+        st.markdown(STEPS_HTML, unsafe_allow_html=True)
+    topic = st.text_input(
+        "Research topic", key="topic", placeholder="e.g. LLM agents for healthcare diagnosis",
+        help="Be specific: 'deep learning for skin cancer detection' works better than 'AI in medicine'.")
+    st.caption("💡 Try an example:")
+    for col, ex in zip(st.columns(3), EXAMPLES):
+        col.button(ex, key=f"ex_{ex}", use_container_width=True, on_click=set_topic, args=(ex,))
+    if st.button("🚀 Run literature review", type="primary", disabled=not (api_key and topic.strip())):
         try:
             with st.status("Working...", expanded=True) as status:
                 st.write("🔎 Searching Semantic Scholar and arXiv...")
@@ -461,25 +514,55 @@ with tab_review:
                 check = check_citations(review, papers)
                 review = strip_fake(review, check["fake"])
                 status.update(label="Done!", state="complete")
-            st.session_state["lit"] = dict(papers=papers, data=data, gaps=gaps,
+            st.session_state["lit"] = dict(topic=topic, papers=papers, data=data, gaps=gaps,
                                            review=review, check=check)
+            st.toast("Your literature review is ready! 🎉", icon="✅")
         except Exception as e:
             show_error(e)
 
     if "lit" in st.session_state:
         s = st.session_state["lit"]
-        t1, t2, t3, t4, t5 = st.tabs(["Papers", "Themes", "Research Gaps", "Review", "Export"])
+        n_papers = len(s["papers"])
+        years = [p["year"] for p in s["papers"] if isinstance(p["year"], int)]
+        st.subheader(f"Results for: {s.get('topic', '')}")
+        m1, m2, m3, m4 = st.columns(4)
+        m1.metric("📄 Papers", n_papers)
+        m2.metric("🧩 Themes", len(s["data"].get("themes", [])))
+        m3.metric("✅ Verified citations", len(s["check"]["verified"]))
+        m4.metric("📅 Years", f"{min(years)}–{max(years)}" if years else "n/a")
+        t1, t2, t3, t4, t5 = st.tabs(["📄 Papers", "🧩 Themes", "🕳️ Research Gaps", "✍️ Review", "⬇️ Export"])
         with t1:
-            for i, p in enumerate(s["papers"], 1):
+            if years:
+                st.caption("Papers by publication year")
+                st.bar_chart(pd.Series(years).value_counts().sort_index(), color="#ec4899")
+            sort_by = st.selectbox("Sort papers", ["Search order", "Newest first", "Oldest first"])
+            order = list(enumerate(s["papers"], 1))
+            if sort_by == "Newest first":
+                order.sort(key=lambda t: t[1]["year"] if isinstance(t[1]["year"], int) else 0, reverse=True)
+            elif sort_by == "Oldest first":
+                order.sort(key=lambda t: t[1]["year"] if isinstance(t[1]["year"], int) else 9999)
+            st.caption("Numbers in [brackets] match the citations in the review. "
+                       "Summaries are based on abstracts, not full papers.")
+            for i, p in order:
+                badge = "ss" if p["source"] == "Semantic Scholar" else "ax"
                 with st.expander(f"[{i}] {p['title']} ({p['year']})"):
+                    st.markdown(f'<span class="badge {badge}">{p["source"]}</span>'
+                                f'<span class="badge yr">{p["year"]}</span>', unsafe_allow_html=True)
                     st.write(s["data"].get("summaries", {}).get(str(i), p["abstract"][:400] + "..."))
-                    st.caption(f"{', '.join(p['authors'][:4])} · {p['source']}")
-                    st.link_button("Open paper", p["url"])
+                    st.caption(f"👥 {', '.join(p['authors'][:4]) or 'Unknown authors'}")
+                    st.link_button("Open paper ↗", p["url"])
         with t2:
-            for th in s["data"].get("themes", []):
-                st.subheader(th.get("name", "Theme"))
-                st.write(th.get("description", ""))
-                st.write("Papers:", th.get("paper_ids", []))
+            themes = s["data"].get("themes", [])
+            if not themes:
+                st.info("No themes were returned. Run again or try a different model.")
+            for th in themes:
+                with st.container(border=True):
+                    st.markdown(f"#### 🧩 {th.get('name', 'Theme')}")
+                    st.write(th.get("description", ""))
+                    ids = [int(i) for i in th.get("paper_ids", [])
+                           if str(i).isdigit() and 1 <= int(i) <= n_papers]
+                    for i in ids:
+                        st.markdown(f"- **[{i}]** {s['papers'][i - 1]['title']}")
         with t3:
             st.markdown(s["gaps"])
         with t4:
@@ -489,11 +572,17 @@ with tab_review:
                 st.warning(f"🚫 Removed {len(c['fake'])} fabricated citations: {c['fake']}")
             else:
                 st.caption("No fabricated citations detected.")
+            if c["unused"]:
+                st.caption(f"ℹ️ Papers not cited in this draft: {c['unused']}")
             st.markdown(s["review"])
+            st.caption("⚠️ AI-generated draft. Check it against the papers before submitting it as your own work.")
         with t5:
-            st.download_button("⬇️ BibTeX", to_bibtex(s["papers"]), "references.bib")
-            st.download_button("⬇️ APA references", to_apa(s["papers"]), "references.txt")
-            st.download_button("⬇️ Review (Markdown)", s["review"], "review.md")
+            st.caption("References are built from the databases' own metadata, never written by the AI.")
+            st.download_button("⬇️ BibTeX (.bib)", to_bibtex(s["papers"]), "references.bib",
+                               use_container_width=True)
+            st.download_button("⬇️ APA references (.txt)", to_apa(s["papers"]), "references.txt",
+                               use_container_width=True)
+            st.download_button("⬇️ Review (.md)", s["review"], "review.md", use_container_width=True)
 
 # ---------------- Tab 2: PDF RAG ----------------
 with tab_rag:
@@ -509,10 +598,19 @@ with tab_rag:
             st.success(f"Indexed {len(store['chunks'])} chunks from {len(files)} file(s).")
 
     if "store" in st.session_state:
+        stt = st.session_state["store"]
+        sa, sb, sc = st.columns(3)
+        sa.metric("📁 Files", stt.get("files", 0))
+        sb.metric("📃 Pages", stt.get("pages", 0))
+        sc.metric("🧱 Chunks", len(stt["chunks"]))
+        st.caption("💡 Try a quick question:")
+        for col, qq in zip(st.columns(3), QUICK_QUESTIONS):
+            if col.button(qq, key=f"q_{qq}", use_container_width=True):
+                st.session_state["pending_q"] = qq
         for msg in st.session_state["chat"]:
             with st.chat_message(msg["role"]):
                 st.markdown(msg["content"])
-        question = st.chat_input("Ask a question about your PDFs")
+        question = st.chat_input("Ask a question about your PDFs") or st.session_state.pop("pending_q", None)
         if question:
             if not api_key:
                 st.warning("Add your Groq API key in the sidebar first.")
@@ -532,5 +630,37 @@ with tab_rag:
                                                  {"role": "assistant", "content": answer}]
                 except Exception as e:
                     show_error(e)
+        if st.session_state["chat"]:
+            ca, cb = st.columns(2)
+            transcript = "\n\n".join(f"**{m['role'].title()}:** {m['content']}"
+                                     for m in st.session_state["chat"])
+            ca.download_button("⬇️ Download chat", transcript, "chat.md", use_container_width=True)
+            if cb.button("🗑️ Clear chat", use_container_width=True):
+                st.session_state["chat"] = []
+                st.rerun()
     else:
-        st.caption("Upload PDFs and click **Process PDFs** to start chatting.")
+        st.info("📥 Upload PDFs above, then click **Process PDFs**. Text-based PDFs work best. "
+                "The first run downloads the embedding model, so it can take a minute.")
+
+with st.expander("ℹ️ How it works, tips and limits"):
+    st.markdown(
+        """
+**Literature Review Agent**
+- Searches Semantic Scholar and arXiv, then removes duplicate papers.
+- The AI reads each paper's *abstract* (not the full text), groups papers into themes, and finds gaps.
+- The AI only cites papers by number. A checker removes any number that doesn't match a real paper, and the reference list comes from the databases' metadata.
+
+**Chat with your PDFs**
+- Your PDFs are split into overlapping chunks, turned into embeddings, and stored in a FAISS vector index.
+- Each question retrieves the most similar chunks, and the AI answers using only those, with page citations.
+
+**Tips**
+- Specific topics give better results. If you hit a rate limit, reduce *Papers per source*, wait a minute, or add your own Groq key in the sidebar.
+- Scanned PDFs have no text layer and need OCR first.
+- Always review AI drafts before using them in your own work.
+        """
+    )
+st.markdown(
+    '<div class="footer">Built with Streamlit · Groq · FAISS · FastEmbed</div>',
+    unsafe_allow_html=True,
+)
