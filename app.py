@@ -6,6 +6,7 @@ Stack: Streamlit, Groq (open-source LLMs), FAISS (vector DB), FastEmbed (open-so
 import io
 import json
 import re
+import time
 from urllib.parse import quote
 
 import faiss
@@ -139,9 +140,9 @@ with st.sidebar:
         st.markdown('<span class="pill builtin">🟣 Using built-in key</span>', unsafe_allow_html=True)
     else:
         st.markdown('<span class="pill none">🔴 No API key found</span>', unsafe_allow_html=True)
-    model = st.text_input("Model name", value="llama-3.3-70b-versatile",
-                          help="Any open-source model on Groq, e.g. llama-3.1-8b-instant. "
-                               "See console.groq.com/docs/models")
+    model = st.text_input("Model name", value="openai/gpt-oss-120b",
+                          help="Any model ID from console.groq.com/docs/models, e.g. "
+                               "openai/gpt-oss-20b (smaller and faster).")
     temperature = st.slider("Temperature", 0.0, 1.0, 0.2, 0.05)
     st.divider()
     st.subheader("Literature search")
@@ -162,9 +163,18 @@ def llm(system, user, json_mode=False, history=None):
     messages += history or []
     messages.append({"role": "user", "content": user})
     kwargs = {"response_format": {"type": "json_object"}} if json_mode else {}
-    resp = client.chat.completions.create(
-        model=model.strip(), messages=messages, temperature=temperature, **kwargs
-    )
+    try:
+        resp = client.chat.completions.create(
+            model=model.strip(), messages=messages, temperature=temperature, **kwargs
+        )
+    except Exception as e:
+        # Some models reject JSON mode; retry as plain text (safe_json still parses it).
+        if json_mode and "response_format" in str(e).lower():
+            resp = client.chat.completions.create(
+                model=model.strip(), messages=messages, temperature=temperature
+            )
+        else:
+            raise
     return resp.choices[0].message.content
 
 
@@ -172,12 +182,16 @@ def show_error(e):
     """Show the error plus a hint that tells the user to enter their own key if needed."""
     st.error(f"Something went wrong: {e}")
     low = str(e).lower()
-    if any(x in low for x in ("401", "403", "invalid api key", "authentication", "api key")):
+    if "model_not_found" in low or "does not exist" in low:
+        st.warning("🤖 This model isn't available on your Groq account. Change **Model name** "
+                   "in the sidebar to `openai/gpt-oss-120b` (or `openai/gpt-oss-20b`). "
+                   "Full list: console.groq.com/docs/models")
+    elif any(x in low for x in ("401", "403", "invalid api key", "authentication", "api key")):
         st.warning("🔑 The API key was rejected. Paste your own free Groq key in the sidebar "
                    "(get one at console.groq.com).")
     elif any(x in low for x in ("429", "rate limit", "quota")):
         st.warning("⏳ Rate limit reached. Wait a minute, lower 'Papers per source', switch to "
-                   "llama-3.1-8b-instant, or enter your own Groq key in the sidebar.")
+                   "openai/gpt-oss-20b, or enter your own Groq key in the sidebar.")
 
 
 def safe_json(text):
@@ -196,13 +210,26 @@ def safe_json(text):
 # ----------------------------------------------------------------------------
 # Paper search (Semantic Scholar + arXiv)
 # ----------------------------------------------------------------------------
+@st.cache_data(show_spinner=False, ttl=3600)
 def search_semantic_scholar(q, limit):
-    r = requests.get(
-        "https://api.semanticscholar.org/graph/v1/paper/search",
-        params={"query": q, "limit": limit,
-                "fields": "title,abstract,year,authors,venue,externalIds,url"},
-        timeout=25,
-    )
+    headers = {}
+    try:
+        s2_key = st.secrets.get("SEMANTIC_SCHOLAR_API_KEY", "")
+    except Exception:
+        s2_key = ""
+    if s2_key:
+        headers["x-api-key"] = s2_key
+    for attempt in range(3):  # retry with backoff on 429 (rate limit)
+        r = requests.get(
+            "https://api.semanticscholar.org/graph/v1/paper/search",
+            params={"query": q, "limit": limit,
+                    "fields": "title,abstract,year,authors,venue,externalIds,url"},
+            headers=headers, timeout=25,
+        )
+        if r.status_code == 429 and attempt < 2:
+            time.sleep(2 * (attempt + 1))
+            continue
+        break
     r.raise_for_status()
     out = []
     for p in r.json().get("data", []):
@@ -218,9 +245,11 @@ def search_semantic_scholar(q, limit):
     return out
 
 
+@st.cache_data(show_spinner=False, ttl=3600)
 def search_arxiv(q, limit):
+    terms = " AND ".join(f"all:{w}" for w in q.split())
     feed = feedparser.parse(
-        f"http://export.arxiv.org/api/query?search_query=all:{quote(q)}&max_results={limit}"
+        f"http://export.arxiv.org/api/query?search_query={quote(terms, safe=':')}&max_results={limit}"
     )
     return [{
         "title": " ".join(e.title.split()), "abstract": " ".join(e.summary.split()),
@@ -233,17 +262,17 @@ def norm(t):
     return re.sub(r"[^a-z0-9]", "", t.lower())
 
 
-@st.cache_data(show_spinner=False, ttl=3600)
 def get_papers(q, limit):
     papers, seen = [], set()
-    for fn in (search_semantic_scholar, search_arxiv):
+    for name, fn in (("Semantic Scholar", search_semantic_scholar), ("arXiv", search_arxiv)):
         try:
             for p in fn(q, limit):
                 if norm(p["title"]) not in seen:
                     seen.add(norm(p["title"]))
                     papers.append(p)
         except Exception as e:
-            st.warning(f"{fn.__name__} failed: {e}")
+            st.warning(f"{name} is busy or unavailable right now, so results come from the "
+                       "other source. Try again in a minute for more papers.")
     return papers
 
 
